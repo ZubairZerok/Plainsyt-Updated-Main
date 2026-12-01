@@ -484,7 +484,7 @@ html.dark .user-pfp-dropdown span svg {
 }
 
 /* Card surfaces and inputs in dark mode to ensure clear contrast */
-.dark .bg-white:not(header *):not([class*="bg-[#03EF62]"]):not([class*="bg-primary"]):not([class*="bg-white/"]):not(.toast) {
+.dark .bg-white:not(header *):not([class*="bg-[#03EF62]"]):not([class*="bg-primary"]):not([class*="bg-white/"]):not(.toast):not(:is(button, a, [role='button'], [role='tab'], label, select)) {
   background-color: #0b1e15 !important;
   color: #ffffff !important;
 }
@@ -902,4 +902,26 @@ html.dark .user-pfp-dropdown span svg {
   45% { transform: rotate(9deg); }
   60% { transform: rotate(-6deg); }
   75% { transform: rotate(3deg); }
+}
+
+/* ==========================================================================
+   DARK-MODE BUTTON SURFACES
+   Secondary buttons (white or outlined in light mode) used to render at the
+   exact card colour in dark mode, so they read as dark-on-dark shapes. Give
+   them a raised surface and a visible edge. Primary lime / coloured buttons
+   and plain text-style buttons are untouched.
+   ========================================================================== */
+.dark :is(button, a, [role='button'], [role='tab'], label, select):is(.bg-white, .bg-canvas-card, .bg-slate-50, .bg-slate-100):not(header *):not(nav *) {
+  background-color: #173628 !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #f8fafc;
+}
+.dark :is(button, a, [role='button'], [role='tab'], select)[class~='border']:not([class*='bg-']):not(header *):not(nav *):not(.react-btn) {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.dark :is(button, a, [role='button'], [role='tab'], label):is(.bg-white, .bg-canvas-card, .bg-slate-50, .bg-slate-100):not(header *):not(nav *):hover,
+.dark :is(button, a, [role='button'], [role='tab'], select)[class~='border']:not([class*='bg-']):not(header *):not(nav *):not(.react-btn):hover {
+  background-color: #1e4433 !important;
+  border-color: rgba(3, 239, 98, 0.45) !important;
 }
