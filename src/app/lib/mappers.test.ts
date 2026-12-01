@@ -65,3 +65,10 @@ describe('comment mapping', () => {
     expect(post.userSaved).toBe(true);
   });
 });
+
+import { friendlyError } from './db';
+describe('friendlyError', () => {
+  it('maps network failures to Bangla', () => expect(friendlyError('TypeError: Failed to fetch')).toContain('ইন্টারনেট'));
+  it('maps RLS denials', () => expect(friendlyError('new row violates row-level security policy')).toContain('অনুমতি'));
+  it('keeps unknown messages', () => expect(friendlyError('something odd')).toBe('something odd'));
+});

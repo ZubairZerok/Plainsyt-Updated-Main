@@ -925,3 +925,8 @@ html.dark .user-pfp-dropdown span svg {
   background-color: #1e4433 !important;
   border-color: rgba(3, 239, 98, 0.45) !important;
 }
+
+/* User-generated text must always wrap (long URLs, unbroken words). */
+.break-words {
+  overflow-wrap: anywhere;
+}

@@ -65,7 +65,7 @@ export function PlainsytLogo({
     <a
       href="/"
       onClick={handleClick}
-      className={cn('inline-flex items-center focus:outline-none transition-transform hover:opacity-95 active:scale-95 plainsyt-nav-logo dark:brightness-0 [html.dark_&]:brightness-0 transition-[filter]', className)}
+      className={cn('inline-flex items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#061621] focus-visible:ring-offset-2 focus-visible:ring-offset-[#03EF62] transition-transform hover:opacity-95 active:scale-95 plainsyt-nav-logo dark:brightness-0 [html.dark_&]:brightness-0 transition-[filter]', className)}
       aria-label="Plainsyt Home"
     >
       {/* Mobile view: full Plainsyt text english logo */}

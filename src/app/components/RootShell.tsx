@@ -455,6 +455,8 @@ export function RootShell() {
 
   /* ------------------------------- reactions ------------------------------- */
   const reactionQueue = useRef<Map<string, Promise<unknown>>>(new Map());
+  const reactionTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const reactionDesired = useRef(new Map<string, LinkedInReactionType | null>());
 
   const handleReact = useCallback(
     (targetType: ReactionTargetType, targetId: string, chosen: LinkedInReactionType) => {
@@ -465,14 +467,27 @@ export function RootShell() {
       const actor = currentUser;
       const { next, final } = applyReactionToSnapshot(snapRef.current, targetType, targetId, chosen);
       commit(() => next);
-      // Serialise writes per target so rapid toggles can never arrive out of order.
+      // Coalesce bursts (e.g. 15 rapid taps) into ONE write of the final state, and serialise writes
+      // per target so they can never arrive out of order.
       const key = `${targetType}:${targetId}`;
-      const prev = reactionQueue.current.get(key) ?? Promise.resolve();
-      const job = prev.then(() => mutate(null, () => dbSetReaction(targetType, targetId, actor, final)));
-      reactionQueue.current.set(key, job);
-      void job.finally(() => {
-        if (reactionQueue.current.get(key) === job) reactionQueue.current.delete(key);
-      });
+      reactionDesired.current.set(key, final);
+      const pendingTimer = reactionTimers.current.get(key);
+      if (pendingTimer) clearTimeout(pendingTimer);
+      else pendingWrites.current += 1; // keep a background refresh from undoing the optimistic state
+      reactionTimers.current.set(
+        key,
+        setTimeout(() => {
+          reactionTimers.current.delete(key);
+          pendingWrites.current -= 1;
+          const desired = reactionDesired.current.get(key) ?? null;
+          const prev = reactionQueue.current.get(key) ?? Promise.resolve();
+          const job = prev.then(() => mutate(null, () => dbSetReaction(targetType, targetId, actor, desired)));
+          reactionQueue.current.set(key, job);
+          void job.finally(() => {
+            if (reactionQueue.current.get(key) === job) reactionQueue.current.delete(key);
+          });
+        }, 350),
+      );
     },
     [commit, currentUser, mutate, requestAuth],
   );
@@ -956,7 +971,76 @@ export function RootShell() {
     if (valid.length) setLightbox({ images: valid, index, title, subtitle, authorName, authorId });
   }, []);
 
+  // Connection health: device offline, server unreachable, or first load taking too long.
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [slowLoad, setSlowLoad] = useState(false);
+  useEffect(() => {
+    const up = () => {
+      setOnline(true);
+      toast.success('আবার অনলাইনে — নতুন তথ্য আনা হচ্ছে', { duration: 2200 });
+      scheduleRefresh(0);
+    };
+    const down = () => setOnline(false);
+    window.addEventListener('online', up);
+    window.addEventListener('offline', down);
+    return () => {
+      window.removeEventListener('online', up);
+      window.removeEventListener('offline', down);
+    };
+  }, [scheduleRefresh]);
+  useEffect(() => {
+    if (supaStatus !== 'checking') {
+      setSlowLoad(false);
+      return;
+    }
+    const t = window.setTimeout(() => setSlowLoad(true), 12_000);
+    return () => window.clearTimeout(t);
+  }, [supaStatus]);
+  const retryConnection = useCallback(() => {
+    setSupaStatus('checking');
+    setSlowLoad(false);
+    void refresh();
+  }, [refresh]);
   const loading = supaStatus === 'checking';
+  const connectionProblem: 'offline' | 'server' | 'slow' | null = !online
+    ? 'offline'
+    : supaStatus === 'offline'
+      ? 'server'
+      : slowLoad
+        ? 'slow'
+        : null;
+  const connectionBanner = connectionProblem && (
+    <div
+      role="status"
+      aria-live="polite"
+      className="sticky top-[72px] z-30 mx-auto mb-3 flex max-w-[760px] items-start gap-3 rounded-2xl border border-amber-300/70 bg-amber-50 px-4 py-3 font-bangla text-[13.5px] text-amber-900 shadow-sm dark:border-amber-400/30 dark:bg-[#2a2010] dark:text-amber-100"
+    >
+      <span aria-hidden className="mt-0.5 text-lg leading-none">{connectionProblem === 'offline' ? '📡' : '⚠️'}</span>
+      <div className="min-w-0 flex-1">
+        <p className="font-bold">
+          {connectionProblem === 'offline'
+            ? 'আপনি অফলাইনে আছেন'
+            : connectionProblem === 'server'
+              ? 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না'
+              : 'লোড হতে স্বাভাবিকের চেয়ে বেশি সময় লাগছে'}
+        </p>
+        <p className="mt-0.5 text-[12.5px] opacity-90">
+          {connectionProblem === 'offline'
+            ? 'ইন্টারনেট সংযোগ ফিরে এলে সব আপনা-আপনি আপডেট হবে। এর মধ্যে করা পরিবর্তন সংরক্ষিত নাও হতে পারে।'
+            : 'ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।'}
+        </p>
+      </div>
+      {connectionProblem !== 'offline' && (
+        <button
+          type="button"
+          onClick={retryConnection}
+          className="shrink-0 rounded-full bg-amber-900 px-3.5 py-1.5 font-bangla text-[12.5px] font-bold text-white transition hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
+        >
+          আবার চেষ্টা করুন
+        </button>
+      )}
+    </div>
+  );
   const [splashEligible] = useState(() => shouldShowSplash());
 
   const routeKey = (prefix: string) => {
@@ -1246,6 +1330,16 @@ export function RootShell() {
           <SiteLoader />
         </Suspense>
       )}
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:bg-[#061621] focus:px-4 focus:py-2.5 focus:font-bangla focus:text-[14px] focus:font-bold focus:text-white focus:shadow-xl focus:outline-none focus:ring-2 focus:ring-[#03EF62]"
+      >
+        মূল কনটেন্টে যান
+      </a>
       <Header
         activeView={activeView}
         onNavigate={goNavigate}
@@ -1290,15 +1384,16 @@ export function RootShell() {
               onNavigate={goNavigate}
               onOpenPhoto={(src, title, authorName, authorId) => openPhotoPopup([src], 0, title, undefined, authorName, authorId)}
             />
-            <main className="min-w-0 max-w-[760px] flex-1 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 md:pb-12 xl:max-w-[800px]">
+            <main id="main-content" tabIndex={-1} className="min-w-0 max-w-[760px] flex-1 outline-none pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 md:pb-12 xl:max-w-[800px]">
               <h1 className="sr-only">PLAiNSYT · কৃষি ও কৃষি-প্রযুক্তি প্ল্যাটফর্ম</h1>
+              {connectionBanner}
               {mainContent}
             </main>
           </div>
         </div>
       ) : (
         <div className="relative min-h-[calc(100vh-65px)] w-full">
-          <main className="mx-auto min-w-0 max-w-4xl px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 md:pb-12 xl:max-w-5xl">{mainContent}</main>
+          <main id="main-content" tabIndex={-1} className="mx-auto min-w-0 max-w-4xl outline-none px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 md:pb-12 xl:max-w-5xl">{connectionBanner}{mainContent}</main>
         </div>
       )}
 

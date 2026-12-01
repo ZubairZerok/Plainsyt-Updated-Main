@@ -131,6 +131,8 @@ body, [class*="font-bangla"], .font-bangla {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   word-break: normal;
-  overflow-wrap: break-word;
+  /* 'anywhere' (not break-word) also lowers the min-content width, so a long URL or an
+     unbroken word in user content can never push a flex/grid card off the screen. */
+  overflow-wrap: anywhere;
 }
 

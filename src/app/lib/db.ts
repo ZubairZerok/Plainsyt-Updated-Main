@@ -68,9 +68,23 @@ export const EMPTY_SNAPSHOT: DatabaseSnapshot = {
 
 export type DbResult<T = undefined> = { ok: true; data: T } | { ok: false; error: string };
 const ok = <T,>(data: T): DbResult<T> => ({ ok: true, data });
+/** Turn low-level errors into messages a reader understands (Bangla). */
+export function friendlyError(raw: string): string {
+  const m = raw.toLowerCase();
+  if (/failed to fetch|networkerror|network request failed|load failed|internet|err_/.test(m)) {
+    return 'ইন্টারনেট সংযোগ নেই বা সার্ভারে পৌঁছানো যাচ্ছে না। পরিবর্তনটি সংরক্ষিত হয়নি — আবার চেষ্টা করুন।';
+  }
+  if (/jwt|token|not authenticated|401/.test(m)) return 'আপনার সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার লগইন করুন।';
+  if (/row-level security|permission denied|42501|403/.test(m)) return 'এই কাজটি করার অনুমতি আপনার নেই।';
+  if (/duplicate key|23505/.test(m)) return 'এটি আগেই করা হয়েছে।';
+  if (/timeout|timed out|57014/.test(m)) return 'সার্ভার সাড়া দিতে দেরি করছে। একটু পরে আবার চেষ্টা করুন।';
+  if (/too large|payload|413/.test(m)) return 'ফাইল বা লেখাটি অনেক বড়।';
+  return raw;
+}
+
 const fail = (error: { message?: string } | string | null | undefined): DbResult<never> => ({
   ok: false,
-  error: typeof error === 'string' ? error : error?.message || 'অজানা ত্রুটি',
+  error: friendlyError(typeof error === 'string' ? error : error?.message || 'অজানা ত্রুটি'),
 });
 
 type Row = Record<string, unknown>;

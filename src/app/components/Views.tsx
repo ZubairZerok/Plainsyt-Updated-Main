@@ -609,6 +609,27 @@ export function NotificationsView({
   );
 }
 
+/** Long bios collapse to four lines with a toggle so they never swallow the profile page. */
+function ProfileBio({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > 280 || text.split('\n').length > 4;
+  return (
+    <div className="mt-2.5">
+      <p className={cn('whitespace-pre-line font-sans text-sm leading-relaxed text-slate-700', long && !open && 'line-clamp-4')}>{text}</p>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="mt-1 font-bangla text-[13px] font-bold text-accent-fg hover:underline"
+        >
+          {open ? 'কম দেখান' : 'আরও দেখুন'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ProfileView({
   profile,
   isOwnProfile,
@@ -845,11 +866,7 @@ export function ProfileView({
                 </a>
               )}
             </div>
-            {profile.bio && (
-              <p className="mt-2.5 font-sans text-sm leading-relaxed text-slate-700">
-                {profile.bio}
-              </p>
-            )}
+            {profile.bio && <ProfileBio text={profile.bio} />}
           </div>
 
           {/* Compact Modern Single-line Stats: clickable buttons to view articles/posts/stories */}

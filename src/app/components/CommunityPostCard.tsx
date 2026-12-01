@@ -7,7 +7,7 @@ import { LinkedInReactionPickerButton, LinkedInReactionSummary } from './LinkedI
 import { SharePopoverButton } from './ShareModal';
 import { CommentThread } from './CommentThread';
 import { deepLinkCommentId } from '../lib/notifications';
-import { toBengaliNumerals, totalReactions } from '../utils/pureLogic';
+import { formatBengaliNumberCompact, toBengaliNumerals, totalReactions } from '../utils/pureLogic';
 
 export const TEXT_THEMES = [
   '',
@@ -276,7 +276,7 @@ export function CommunityPostCard({
         <LinkedInReactionPickerButton
           userReaction={post.userReaction}
           onSelect={onReact}
-          countLabel={reactionTotal > 0 ? toBengaliNumerals(reactionTotal) : undefined}
+          countLabel={reactionTotal > 0 ? formatBengaliNumberCompact(reactionTotal) : undefined}
           showLabel
           className="h-9 w-full justify-center !rounded-lg !border-transparent !bg-transparent !py-0 hover:!bg-canvas-subtle !text-[12px] sm:!text-[13.5px]"
         />
