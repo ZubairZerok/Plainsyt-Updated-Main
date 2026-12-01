@@ -9,12 +9,15 @@ import {
   fetchReactionsFor, dbUpdateProfile, dbInsertArticle, dbInsertPost, dbInsertComment, dbUpdateComment,
   dbDeleteComment, dbSetReaction, dbInsertReel, dbInsertStory, dbDeletePost, dbDeleteArticle, dbDeleteStory,
   dbUpdateNotificationRead, dbDeleteNotification, dbMarkAllNotificationsRead, dbToggleFollow, dbToggleBookmark,
-  dbIncrementArticleView, dbRegisterForEvent,
+  dbIncrementArticleView, dbRegisterForEvent, dbFetchNotifications, NOTIF_PAGE, FEED_PAGE,
   type DatabaseSnapshot, type DbResult, type EventRegistrationInput, type SupabaseConnectionStatus,
 } from '../lib/db';
 import { applyReactionToSnapshot } from '../lib/reactions';
+import { fromNotificationRow } from '../lib/mappers';
+import { contextText, isUnread, notificationSentence, parseTarget, upsertNotification } from '../lib/notifications';
+import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 import type {
-  Article, Comment, CommunityPost, LightboxPayload, LinkedInReactionType,
+  Article, Comment, CommunityPost, LightboxPayload, LinkedInReactionType, NotificationItem,
   ReactionRecord, ReactionTargetType, StoryReel, TopicStory, UpcomingEvent, UserProfile,
 } from '../types';
 import { toggleBookmarkId, appendArticleComment, appendPostComment, makeComment, toBengaliNumerals } from '../utils/pureLogic';
@@ -28,6 +31,7 @@ import { CommunityPostCard } from './CommunityPostCard';
 import { ExploreView, EventsView, NotificationsView, ProfileView } from './Views';
 import { PhotoLightboxModal } from './PhotoLightboxModal';
 import { DeleteCommentAlertModal } from './DeleteCommentAlertModal';
+import { ReportHost } from './ReportDialog';
 import { ReactionBreakdownModal } from './LinkedInReactionBar';
 import { EventRegistrationModal } from './EventRegistrationModal';
 import { EventDetailPage } from './EventDetailPage';
@@ -119,6 +123,10 @@ export function RootShell() {
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshSeq = useRef(0);
 
+  // Feed depth survives background re-syncs: "load more" raises the limit instead of appending.
+  const feedLimitRef = useRef(FEED_PAGE);
+  const [feedHasMore, setFeedHasMore] = useState(false);
+  const [feedLoadingMore, setFeedLoadingMore] = useState(false);
   const refreshRef = useRef<() => Promise<void>>(async () => undefined);
   const scheduleRefresh = useCallback((delay = REFRESH_DEBOUNCE_MS) => {
     if (refreshTimer.current) clearTimeout(refreshTimer.current);
@@ -127,7 +135,7 @@ export function RootShell() {
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
-    const res = await fetchFromSupabase(meRef.current);
+    const res = await fetchFromSupabase(meRef.current, feedLimitRef.current);
     if (seq !== refreshSeq.current) return; // a newer refresh is in flight
     setSupaStatus(res.status);
     if (!res.snapshot) return;
@@ -138,8 +146,17 @@ export function RootShell() {
     }
     snapRef.current = res.snapshot;
     setSnap(res.snapshot);
+    setFeedHasMore(Boolean(res.feedHasMore));
   }, [scheduleRefresh]);
   refreshRef.current = refresh;
+
+  const loadMoreFeed = useCallback(async () => {
+    if (feedLoadingMore || !feedHasMore) return;
+    setFeedLoadingMore(true);
+    feedLimitRef.current += FEED_PAGE;
+    await refresh();
+    setFeedLoadingMore(false);
+  }, [feedHasMore, feedLoadingMore, refresh]);
 
   /** Optimistic write: apply locally, persist, and on failure tell the user and re-sync from the server. */
   const mutate = useCallback(
@@ -187,6 +204,8 @@ export function RootShell() {
     };
   }, [refresh, navigate]);
 
+  const onNotificationEventRef = useRef<(p: RealtimePostgresChangesPayload<Record<string, unknown>>) => void>(() => undefined);
+
   // Targeted realtime: new content from others + this user's notifications (debounced re-sync).
   useEffect(() => {
     let channel = supabase
@@ -195,10 +214,11 @@ export function RootShell() {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'posts' }, () => scheduleRefresh())
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'articles' }, () => scheduleRefresh());
     if (meId) {
+      // Notifications are applied straight from the change event (no full re-sync), so the bell is instant.
       channel = channel.on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'notifications', filter: `recipient_id=eq.${meId}` },
-        () => scheduleRefresh(300),
+        (payload: RealtimePostgresChangesPayload<Record<string, unknown>>) => onNotificationEventRef.current(payload),
       );
     }
     channel.subscribe();
@@ -320,6 +340,10 @@ export function RootShell() {
     pendingActionRef.current = onAuthed ?? null;
     setAuthModalOpen(true);
   }, []);
+  const requireAuthForReport = useCallback(
+    (retry: () => void) => requestAuth('রিপোর্ট করতে অনুগ্রহ করে লগইন করুন।', retry),
+    [requestAuth],
+  );
 
   const handleAuthSuccess = useCallback(() => {
     setAuthModalOpen(false);
@@ -449,6 +473,8 @@ export function RootShell() {
 
   /* ------------------------------- reactions ------------------------------- */
   const reactionQueue = useRef<Map<string, Promise<unknown>>>(new Map());
+  const reactionTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const reactionDesired = useRef(new Map<string, LinkedInReactionType | null>());
 
   const handleReact = useCallback(
     (targetType: ReactionTargetType, targetId: string, chosen: LinkedInReactionType) => {
@@ -459,14 +485,27 @@ export function RootShell() {
       const actor = currentUser;
       const { next, final } = applyReactionToSnapshot(snapRef.current, targetType, targetId, chosen);
       commit(() => next);
-      // Serialise writes per target so rapid toggles can never arrive out of order.
+      // Coalesce bursts (e.g. 15 rapid taps) into ONE write of the final state, and serialise writes
+      // per target so they can never arrive out of order.
       const key = `${targetType}:${targetId}`;
-      const prev = reactionQueue.current.get(key) ?? Promise.resolve();
-      const job = prev.then(() => mutate(null, () => dbSetReaction(targetType, targetId, actor, final)));
-      reactionQueue.current.set(key, job);
-      void job.finally(() => {
-        if (reactionQueue.current.get(key) === job) reactionQueue.current.delete(key);
-      });
+      reactionDesired.current.set(key, final);
+      const pendingTimer = reactionTimers.current.get(key);
+      if (pendingTimer) clearTimeout(pendingTimer);
+      else pendingWrites.current += 1; // keep a background refresh from undoing the optimistic state
+      reactionTimers.current.set(
+        key,
+        setTimeout(() => {
+          reactionTimers.current.delete(key);
+          pendingWrites.current -= 1;
+          const desired = reactionDesired.current.get(key) ?? null;
+          const prev = reactionQueue.current.get(key) ?? Promise.resolve();
+          const job = prev.then(() => mutate(null, () => dbSetReaction(targetType, targetId, actor, desired)));
+          reactionQueue.current.set(key, job);
+          void job.finally(() => {
+            if (reactionQueue.current.get(key) === job) reactionQueue.current.delete(key);
+          });
+        }, 350),
+      );
     },
     [commit, currentUser, mutate, requestAuth],
   );
@@ -677,6 +716,83 @@ export function RootShell() {
     );
   }, [currentUser, mutate]);
 
+  /** Open what a notification points at (deep-linking to the exact comment) and mark it read. */
+  const handleOpenNotification = useCallback(
+    (n: NotificationItem) => {
+      if (isUnread(n)) handleToggleNotificationRead(n.id, true);
+      const { path, commentId, articleId } = parseTarget(n.targetUrl || n.targetRoute);
+      if (articleId && !commentId) {
+        handleOpenArticlePopup(articleId);
+        return;
+      }
+      goNavigate(commentId ? `${path}?c=${encodeURIComponent(commentId)}` : path);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- handleOpenArticlePopup is stable (declared below)
+    [handleToggleNotificationRead, goNavigate],
+  );
+  const openNotificationRef = useRef(handleOpenNotification);
+  openNotificationRef.current = handleOpenNotification;
+
+  // Live updates: upsert/remove the single changed row and toast genuinely new activity.
+  onNotificationEventRef.current = (payload) => {
+    if (payload.eventType === 'DELETE') {
+      const id = (payload.old as { id?: string } | null)?.id;
+      if (id) commit((s) => ({ ...s, notifications: s.notifications.filter((n) => n.id !== id) }));
+      return;
+    }
+    const row = payload.new as Record<string, unknown> | null;
+    if (!row || !row.id) return;
+    const n = fromNotificationRow(row);
+    const prev = snapRef.current.notifications.find((x) => x.id === n.id);
+    commit((s) => ({ ...s, notifications: upsertNotification(s.notifications, n) }));
+    const fresh =
+      isUnread(n) &&
+      (payload.eventType === 'INSERT' || !prev || ((n.actorCount ?? 1) > (prev.actorCount ?? 1) && (n.updatedAt ?? '') > (prev.updatedAt ?? '')));
+    if (fresh) {
+      toast(notificationSentence(n), {
+        description: contextText(n) || undefined,
+        duration: 5000,
+        action: { label: 'দেখুন', onClick: () => openNotificationRef.current(n) },
+      });
+    }
+  };
+
+  // Older pages ("আরও দেখুন").
+  const [notifLoadingMore, setNotifLoadingMore] = useState(false);
+  const [notifExhausted, setNotifExhausted] = useState(false);
+  const handleLoadMoreNotifications = useCallback(async () => {
+    if (!meId || notifLoadingMore) return;
+    const list = snapRef.current.notifications;
+    const last = list[list.length - 1];
+    setNotifLoadingMore(true);
+    const res = await dbFetchNotifications(meId, last?.updatedAt || last?.createdAt);
+    setNotifLoadingMore(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    if (res.data.length < NOTIF_PAGE) setNotifExhausted(true);
+    commit((s) => {
+      const seen = new Set(s.notifications.map((n) => n.id));
+      return { ...s, notifications: [...s.notifications, ...res.data.filter((n) => !seen.has(n.id))] };
+    });
+  }, [meId, notifLoadingMore, commit]);
+
+  // Unread count in the tab title and on the installed-app icon.
+  const unreadNotifCount = useMemo(() => snap.notifications.filter(isUnread).length, [snap.notifications]);
+  useEffect(() => {
+    const apply = () => {
+      const base = document.title.replace(/^\([^)]*\)\s*/, '');
+      document.title = unreadNotifCount > 0 ? `(${toBengaliNumerals(unreadNotifCount > 99 ? 99 : unreadNotifCount)}${unreadNotifCount > 99 ? '+' : ''}) ${base}` : base;
+    };
+    apply();
+    const t = window.setTimeout(apply, 120); // after SEOHead sets the page title
+    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (unreadNotifCount > 0) void nav.setAppBadge?.(unreadNotifCount).catch(() => undefined);
+    else void nav.clearAppBadge?.().catch(() => undefined);
+    return () => window.clearTimeout(t);
+  }, [unreadNotifCount, location.pathname]);
+
   /* ----------------------------- content deletion ----------------------------- */
   const handleDeletePost = useCallback(
     (postId: string) => {
@@ -873,7 +989,76 @@ export function RootShell() {
     if (valid.length) setLightbox({ images: valid, index, title, subtitle, authorName, authorId });
   }, []);
 
+  // Connection health: device offline, server unreachable, or first load taking too long.
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [slowLoad, setSlowLoad] = useState(false);
+  useEffect(() => {
+    const up = () => {
+      setOnline(true);
+      toast.success('আবার অনলাইনে — নতুন তথ্য আনা হচ্ছে', { duration: 2200 });
+      scheduleRefresh(0);
+    };
+    const down = () => setOnline(false);
+    window.addEventListener('online', up);
+    window.addEventListener('offline', down);
+    return () => {
+      window.removeEventListener('online', up);
+      window.removeEventListener('offline', down);
+    };
+  }, [scheduleRefresh]);
+  useEffect(() => {
+    if (supaStatus !== 'checking') {
+      setSlowLoad(false);
+      return;
+    }
+    const t = window.setTimeout(() => setSlowLoad(true), 12_000);
+    return () => window.clearTimeout(t);
+  }, [supaStatus]);
+  const retryConnection = useCallback(() => {
+    setSupaStatus('checking');
+    setSlowLoad(false);
+    void refresh();
+  }, [refresh]);
   const loading = supaStatus === 'checking';
+  const connectionProblem: 'offline' | 'server' | 'slow' | null = !online
+    ? 'offline'
+    : supaStatus === 'offline'
+      ? 'server'
+      : slowLoad
+        ? 'slow'
+        : null;
+  const connectionBanner = connectionProblem && (
+    <div
+      role="status"
+      aria-live="polite"
+      className="sticky top-[72px] z-30 mx-auto mb-3 flex max-w-[760px] items-start gap-3 rounded-2xl border border-amber-300/70 bg-amber-50 px-4 py-3 font-bangla text-[13.5px] text-amber-900 shadow-sm dark:border-amber-400/30 dark:bg-[#2a2010] dark:text-amber-100"
+    >
+      <span aria-hidden className="mt-0.5 text-lg leading-none">{connectionProblem === 'offline' ? '📡' : '⚠️'}</span>
+      <div className="min-w-0 flex-1">
+        <p className="font-bold">
+          {connectionProblem === 'offline'
+            ? 'আপনি অফলাইনে আছেন'
+            : connectionProblem === 'server'
+              ? 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না'
+              : 'লোড হতে স্বাভাবিকের চেয়ে বেশি সময় লাগছে'}
+        </p>
+        <p className="mt-0.5 text-[12.5px] opacity-90">
+          {connectionProblem === 'offline'
+            ? 'ইন্টারনেট সংযোগ ফিরে এলে সব আপনা-আপনি আপডেট হবে। এর মধ্যে করা পরিবর্তন সংরক্ষিত নাও হতে পারে।'
+            : 'ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।'}
+        </p>
+      </div>
+      {connectionProblem !== 'offline' && (
+        <button
+          type="button"
+          onClick={retryConnection}
+          className="shrink-0 rounded-full bg-amber-900 px-3.5 py-1.5 font-bangla text-[12.5px] font-bold text-white transition hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
+        >
+          আবার চেষ্টা করুন
+        </button>
+      )}
+    </div>
+  );
   const [splashEligible] = useState(() => shouldShowSplash());
 
   const routeKey = (prefix: string) => {
@@ -969,6 +1154,10 @@ export function RootShell() {
             key={foundPost.id}
             post={foundPost}
             currentUser={currentUser}
+            onDelete={() => {
+              handleDeletePost(foundPost.id);
+              goNavigate('/');
+            }}
             onReact={(type) => handleReact('post', foundPost.id, type)}
             onOpenReactionsBreakdown={() => setRxBreakdown({ targetType: 'post', targetId: foundPost.id })}
             onSave={() => handleSavePost(foundPost.id)}
@@ -1023,10 +1212,12 @@ export function RootShell() {
             onRead={handleReadAllNotifications}
             onToggleRead={handleToggleNotificationRead}
             onDelete={handleDeleteNotification}
-            onNavigate={goNavigate}
+            onOpen={handleOpenNotification}
+            onLoadMore={snap.notifications.length >= NOTIF_PAGE && !notifExhausted ? handleLoadMoreNotifications : undefined}
+            loadingMore={notifLoadingMore}
+            followingIds={snap.followingIds}
+            onFollowBack={handleToggleFollow}
             isLoading={loading}
-            onOpenArticle={handleOpenArticlePopup}
-            onNavigateProfile={navigateToProfile}
           />
         );
       case 'profile': {
@@ -1107,6 +1298,10 @@ export function RootShell() {
             followingIds={snap.followingIds}
             bookmarkIds={snap.bookmarkedArticleIds}
             isLoading={loading}
+            hasMore={feedHasMore}
+            onDeletePost={handleDeletePost}
+            loadingMore={feedLoadingMore}
+            onLoadMore={loadMoreFeed}
             onWriteArticle={writeArticleAction}
             onUploadVideo={uploadAction}
             onOpenProfileSettings={() =>
@@ -1161,6 +1356,16 @@ export function RootShell() {
           <SiteLoader />
         </Suspense>
       )}
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:bg-[#061621] focus:px-4 focus:py-2.5 focus:font-bangla focus:text-[14px] focus:font-bold focus:text-white focus:shadow-xl focus:outline-none focus:ring-2 focus:ring-[#03EF62]"
+      >
+        মূল কনটেন্টে যান
+      </a>
       <Header
         activeView={activeView}
         onNavigate={goNavigate}
@@ -1178,6 +1383,7 @@ export function RootShell() {
         onReadNotifications={handleReadAllNotifications}
         onToggleNotificationRead={handleToggleNotificationRead}
         onDeleteNotification={handleDeleteNotification}
+        onOpenNotification={handleOpenNotification}
         onOpenAuth={() => requestAuth('লগইন বা সাইন আপ করুন')}
         onLogout={handleLogout}
         onOpenProfileSettings={() => setProfileSettingsOpen(true)}
@@ -1204,15 +1410,16 @@ export function RootShell() {
               onNavigate={goNavigate}
               onOpenPhoto={(src, title, authorName, authorId) => openPhotoPopup([src], 0, title, undefined, authorName, authorId)}
             />
-            <main className="min-w-0 max-w-[760px] flex-1 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 md:pb-12 xl:max-w-[800px]">
+            <main id="main-content" tabIndex={-1} className="min-w-0 max-w-[760px] flex-1 outline-none pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 md:pb-12 xl:max-w-[800px]">
               <h1 className="sr-only">PLAiNSYT · কৃষি ও কৃষি-প্রযুক্তি প্ল্যাটফর্ম</h1>
+              {connectionBanner}
               {mainContent}
             </main>
           </div>
         </div>
       ) : (
         <div className="relative min-h-[calc(100vh-65px)] w-full">
-          <main className="mx-auto min-w-0 max-w-4xl px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 md:pb-12 xl:max-w-5xl">{mainContent}</main>
+          <main id="main-content" tabIndex={-1} className="mx-auto min-w-0 max-w-4xl outline-none px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 md:pb-12 xl:max-w-5xl">{connectionBanner}{mainContent}</main>
         </div>
       )}
 
@@ -1271,6 +1478,8 @@ export function RootShell() {
         onComment={handleCommentStoryOrReel}
         onEditComment={handleEditComment}
         onDeleteComment={handleDeleteComment}
+        onReactComment={(cid, type) => handleReact('comment', cid, type)}
+        onNavigateProfile={(uid) => { handleUiCloseModal(() => setPlayer(null)); window.setTimeout(() => navigateToProfile(uid), 150); }}
         onReactStory={(id) => handleReact('reel', id, 'like')}
         onBookmarkStory={handleSaveReel}
       />
@@ -1311,6 +1520,10 @@ export function RootShell() {
         isReply={isPendingCommentReply}
         onClose={() => setPendingDeleteCommentId(null)}
         onConfirm={handleConfirmDeleteComment}
+      />
+      <ReportHost
+        signedIn={Boolean(currentUser)}
+        onRequireAuth={requireAuthForReport}
       />
       <Toaster
         position="bottom-center"

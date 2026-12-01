@@ -68,23 +68,40 @@ export const EMPTY_SNAPSHOT: DatabaseSnapshot = {
 
 export type DbResult<T = undefined> = { ok: true; data: T } | { ok: false; error: string };
 const ok = <T,>(data: T): DbResult<T> => ({ ok: true, data });
+/** Turn low-level errors into messages a reader understands (Bangla). */
+export function friendlyError(raw: string): string {
+  const m = raw.toLowerCase();
+  if (/failed to fetch|networkerror|network request failed|load failed|internet|err_/.test(m)) {
+    return 'ইন্টারনেট সংযোগ নেই বা সার্ভারে পৌঁছানো যাচ্ছে না। পরিবর্তনটি সংরক্ষিত হয়নি — আবার চেষ্টা করুন।';
+  }
+  if (/jwt|token|not authenticated|401/.test(m)) return 'আপনার সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার লগইন করুন।';
+  if (/row-level security|permission denied|42501|403/.test(m)) return 'এই কাজটি করার অনুমতি আপনার নেই।';
+  if (/duplicate key|23505/.test(m)) return 'এটি আগেই করা হয়েছে।';
+  if (/timeout|timed out|57014/.test(m)) return 'সার্ভার সাড়া দিতে দেরি করছে। একটু পরে আবার চেষ্টা করুন।';
+  if (/too large|payload|413/.test(m)) return 'ফাইল বা লেখাটি অনেক বড়।';
+  return raw;
+}
+
 const fail = (error: { message?: string } | string | null | undefined): DbResult<never> => ({
   ok: false,
-  error: typeof error === 'string' ? error : error?.message || 'অজানা ত্রুটি',
+  error: friendlyError(typeof error === 'string' ? error : error?.message || 'অজানা ত্রুটি'),
 });
 
 type Row = Record<string, unknown>;
 
-const PAGE = 40;
 
 /** Load everything the signed-in (or anonymous) visitor needs. Server data always wins. */
+export const FEED_PAGE = 40;
+export const FEED_MAX = 400;
+
 export async function fetchFromSupabase(
   meId: string,
-): Promise<{ status: SupabaseConnectionStatus; snapshot?: DatabaseSnapshot; errorMessage?: string }> {
+  feedLimit: number = FEED_PAGE,
+): Promise<{ status: SupabaseConnectionStatus; snapshot?: DatabaseSnapshot; errorMessage?: string; feedHasMore?: boolean }> {
   try {
     const [articlesRes, postsRes, reelsRes, storiesRes, eventsRes, profilesRes] = await Promise.all([
-      supabase.from('articles').select('*').order('created_at', { ascending: false }).limit(PAGE),
-      supabase.from('posts').select('*').order('created_at', { ascending: false }).limit(PAGE),
+      supabase.from('articles').select('*').order('created_at', { ascending: false }).limit(feedLimit),
+      supabase.from('posts').select('*').order('created_at', { ascending: false }).limit(feedLimit),
       supabase.from('reels').select('*').order('created_at', { ascending: false }).limit(30),
       supabase.from('stories').select('*').order('created_at', { ascending: false }).limit(30),
       supabase.from('events').select('*').order('created_at', { ascending: false }).limit(30),
@@ -104,12 +121,19 @@ export async function fetchFromSupabase(
         : Promise.resolve({ data: [], error: null }),
       meId ? supabase.from('reactions').select('*').eq('user_id', meId) : Promise.resolve({ data: [], error: null }),
       meId
-        ? supabase.from('notifications').select('*').eq('recipient_id', meId).order('created_at', { ascending: false }).limit(50)
+        ? supabase.from('notifications').select('*').eq('recipient_id', meId).order('updated_at', { ascending: false }).limit(NOTIF_PAGE)
         : Promise.resolve({ data: [], error: null }),
       meId ? supabase.from('bookmarks').select('*').eq('user_id', meId) : Promise.resolve({ data: [], error: null }),
       supabase.from('follows').select('follower_id, following_id').limit(5000),
       meId ? supabase.from('event_registrations').select('event_id').eq('user_id', meId) : Promise.resolve({ data: [], error: null }),
     ]);
+    // Older databases (before 20261109000000_notifications_v2.sql) have no updated_at: fall back to created_at.
+    let notifRows = (notifsRes.data ?? []) as Row[];
+    if (notifsRes.error && meId) {
+      const legacy = await supabase.from('notifications').select('*').eq('recipient_id', meId).order('created_at', { ascending: false }).limit(NOTIF_PAGE);
+      notifRows = (legacy.data ?? []) as Row[];
+    }
+
     // Non-critical collections failing must not hide the whole site.
     const myReactions = new Map<string, LinkedInReactionType>();
     for (const r of (myRxRes.data ?? []) as Row[]) {
@@ -173,9 +197,10 @@ export async function fetchFromSupabase(
       savedReelIds,
       followingIds: follows.filter((f) => f.followerId === meId).map((f) => f.followingId),
       follows,
-      notifications: ((notifsRes.data ?? []) as Row[]).map(fromNotificationRow),
+      notifications: notifRows.map(fromNotificationRow),
     };
-    return { status: 'connected', snapshot };
+    const feedHasMore = feedLimit < FEED_MAX && (articleRows.length >= feedLimit || postRows.length >= feedLimit);
+    return { status: 'connected', snapshot, feedHasMore };
   } catch (err) {
     return { status: 'offline', errorMessage: err instanceof Error ? err.message : 'Network error' };
   }
@@ -329,6 +354,22 @@ export const dbDeletePost = (id: string) => deleteOwned('posts', id);
 export const dbDeleteStory = (id: string) => deleteOwned('stories', id);
 export const dbDeleteArticle = (id: string) => deleteOwned('articles', id);
 
+export const NOTIF_PAGE = 40;
+
+/** Older notifications for "আরও দেখুন" (cursor = updated_at of the last loaded row). */
+export async function dbFetchNotifications(meId: string, before?: string): Promise<DbResult<NotificationItem[]>> {
+  let q = supabase.from('notifications').select('*').eq('recipient_id', meId).order('updated_at', { ascending: false }).limit(NOTIF_PAGE);
+  if (before) q = q.lt('updated_at', before);
+  let { data, error } = await q;
+  if (error) {
+    // Pre-v2 database: no updated_at column.
+    let legacy = supabase.from('notifications').select('*').eq('recipient_id', meId).order('created_at', { ascending: false }).limit(NOTIF_PAGE);
+    if (before) legacy = legacy.lt('created_at', before);
+    ({ data, error } = await legacy);
+  }
+  return error ? fail(error) : ok(((data ?? []) as Row[]).map(fromNotificationRow));
+}
+
 export async function dbUpdateNotificationRead(id: string, isRead: boolean): Promise<DbResult> {
   const { error } = await supabase.from('notifications').update({ is_read: isRead }).eq('id', id);
   return error ? fail(error) : ok(undefined);
@@ -457,4 +498,58 @@ export async function fetchReelById(id: string, meId: string): Promise<StoryReel
   }
   const { my } = await commentsAndReactions([id], meId);
   return fromReelRow(data as Row, my);
+}
+
+/* ------------------------------ content reports ------------------------------ */
+export type ReportReason = 'spam' | 'misinformation' | 'harassment' | 'inappropriate' | 'other';
+export type ReportTargetType = 'post' | 'comment' | 'article' | 'reel' | 'profile';
+export interface ContentReport {
+  id: string;
+  targetType: ReportTargetType;
+  targetId: string;
+  targetUrl: string;
+  reason: ReportReason;
+  note: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  createdAt: string;
+}
+
+export async function dbReportContent(input: {
+  targetType: ReportTargetType;
+  targetId: string;
+  targetUrl: string;
+  reason: ReportReason;
+  note?: string;
+}): Promise<DbResult> {
+  const { error } = await supabase.from('reports').insert({
+    target_type: input.targetType,
+    target_id: input.targetId,
+    target_url: input.targetUrl.startsWith('/') ? input.targetUrl.slice(0, 300) : '/',
+    reason: input.reason,
+    note: (input.note ?? '').slice(0, 1000),
+  });
+  if (error && /duplicate key|23505/.test(error.message + (error.code ?? ''))) return ok(undefined); // already reported
+  return error ? fail(error) : ok(undefined);
+}
+
+export async function dbListReports(status: ContentReport['status'] = 'open'): Promise<DbResult<ContentReport[]>> {
+  const { data, error } = await supabase.from('reports').select('*').eq('status', status).order('created_at', { ascending: false }).limit(200);
+  if (error) return fail(error);
+  return ok(
+    ((data ?? []) as Row[]).map((r) => ({
+      id: String(r.id),
+      targetType: r.target_type as ReportTargetType,
+      targetId: String(r.target_id),
+      targetUrl: String(r.target_url ?? '/'),
+      reason: r.reason as ReportReason,
+      note: String(r.note ?? ''),
+      status: r.status as ContentReport['status'],
+      createdAt: String(r.created_at ?? ''),
+    })),
+  );
+}
+
+export async function dbSetReportStatus(id: string, status: ContentReport['status']): Promise<DbResult> {
+  const { error } = await supabase.from('reports').update({ status }).eq('id', id);
+  return error ? fail(error) : ok(undefined);
 }

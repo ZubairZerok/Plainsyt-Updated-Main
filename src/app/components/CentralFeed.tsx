@@ -1,4 +1,4 @@
-import { useMemo, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, type ReactElement } from 'react';
 import { PenLine, Video, UserPlus, FileText } from 'lucide-react';
 import type {
   Article, CommunityPost, LinkedInReactionType, ReactionTargetType, StoryReel, TopicStory, UserProfile,
@@ -23,6 +23,10 @@ export interface FeedApi {
   followingIds?: string[];
   bookmarkIds?: string[];
   isLoading?: boolean;
+  /** Older items exist on the server. */
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   onWriteArticle: () => void;
   onUploadVideo: () => void;
   onOpenProfileSettings: () => void;
@@ -38,6 +42,7 @@ export interface FeedApi {
   onEditComment?: (id: string, newText: string) => void;
   onDeleteComment?: (id: string) => void;
   onShare: (label: string) => void;
+  onDeletePost?: (id: string) => void;
   onPlayReel: (index: number) => void;
   onSaveReel: (id: string) => void;
   onToggleFollow: (userId: string) => void;
@@ -93,6 +98,7 @@ export function CentralFeed(f: FeedApi) {
         key={p.id}
         post={p}
         currentUser={f.currentUser}
+        onDelete={f.onDeletePost ? () => f.onDeletePost!(p.id) : undefined}
         hasStory={storyAuthorIds.has(p.authorId)}
         onOpenStory={authorStory ? () => f.onOpenStory(authorStory.id) : undefined}
         onReact={(type) => f.onReact('post', p.id, type)}
@@ -249,12 +255,46 @@ export function CentralFeed(f: FeedApi) {
 
       {!isEmpty && (
         <>
-          <NewsletterSubscription className="my-4" />
-          <div className="flex flex-col items-center gap-1 py-8 text-center text-slate-400">
-            <span className="font-sans text-xs italic tracking-wider">— সব আপডেট দেখা শেষ —</span>
-          </div>
+          {f.hasMore && f.onLoadMore ? (
+            <LoadMore onLoadMore={f.onLoadMore} loading={Boolean(f.loadingMore)} />
+          ) : (
+            <>
+              <NewsletterSubscription className="my-4" />
+              <div className="flex flex-col items-center gap-1 py-8 text-center text-slate-500 dark:text-slate-400">
+                <span className="font-bangla text-[13px]">— সব আপডেট দেখা শেষ —</span>
+              </div>
+            </>
+          )}
         </>
       )}
+    </div>
+  );
+}
+
+/** Loads older posts when it scrolls into view (with a real button as fallback). */
+function LoadMore({ onLoadMore, loading }: { onLoadMore: () => void; loading: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) onLoadMore();
+    }, { rootMargin: '600px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [onLoadMore]);
+  return (
+    <div ref={ref} className="flex justify-center py-6">
+      <button
+        type="button"
+        onClick={onLoadMore}
+        disabled={loading}
+        aria-busy={loading}
+        className="inline-flex h-11 items-center gap-2 rounded-full border border-canvas-border bg-canvas-card px-6 font-bangla text-[14px] font-bold text-slate-800 shadow-sm transition hover:bg-canvas-subtle disabled:opacity-70 dark:text-slate-100"
+      >
+        {loading && <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />}
+        {loading ? 'আরও পোস্ট আনা হচ্ছে…' : 'আরও পোস্ট দেখুন'}
+      </button>
     </div>
   );
 }
