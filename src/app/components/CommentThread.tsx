@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CornerDownRight, MoreHorizontal, Pencil, Send, Trash2, X } from 'lucide-react';
+import { CornerDownRight, Flag, MoreHorizontal, Pencil, Send, Trash2, X } from 'lucide-react';
 import type { Comment, LinkedInReactionType, UserProfile } from '../types';
 import { Avatar, cn } from './Primitives';
 import { LinkedInReactionPickerButton } from './LinkedInReactionBar';
 import { getReactionMeta, toBengaliNumerals } from '../utils/pureLogic';
 import { deepLinkCommentId } from '../lib/notifications';
+import { openReport } from './ReportDialog';
 
 /**
  * One threaded comment list used everywhere (post cards, article cards, article reader, reel player).
@@ -78,7 +79,7 @@ function CommentText({ text, mention, className }: { text: string; mention?: str
   return <p className={className}>{text}</p>;
 }
 
-function OwnerMenu({ tone, onEdit, onDelete }: { tone: Tone; onEdit?: () => void; onDelete?: () => void }) {
+function OwnerMenu({ tone, onEdit, onDelete, onReport }: { tone: Tone; onEdit?: () => void; onDelete?: () => void; onReport?: () => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const t = toneCls(tone);
@@ -100,7 +101,7 @@ function OwnerMenu({ tone, onEdit, onDelete }: { tone: Tone; onEdit?: () => void
       document.removeEventListener('keydown', close);
     };
   }, [open]);
-  if (!onEdit && !onDelete) return null;
+  if (!onEdit && !onDelete && !onReport) return null;
   return (
     <div ref={ref} className="relative">
       <button
@@ -145,6 +146,19 @@ function OwnerMenu({ tone, onEdit, onDelete }: { tone: Tone; onEdit?: () => void
               className={cn('flex w-full items-center gap-2 px-3 py-2 text-left font-bangla text-[13px] font-semibold text-rose-600 dark:text-rose-400', t.menuItem)}
             >
               <Trash2 className="size-3.5" /> মুছে ফেলুন
+            </button>
+          )}
+          {onReport && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onReport();
+              }}
+              className={cn('flex w-full items-center gap-2 px-3 py-2 text-left font-bangla text-[13px] font-semibold text-rose-600 dark:text-rose-400', t.menuItem)}
+            >
+              <Flag className="size-3.5" /> রিপোর্ট করুন
             </button>
           )}
         </div>
@@ -333,12 +347,27 @@ function CommentItem({
                 </span>
               )}
             </div>
-            {mine && (props.onEdit || props.onDelete) && (
+            {mine && (props.onEdit || props.onDelete) ? (
               <OwnerMenu
                 tone={tone}
                 onEdit={props.onEdit ? () => setEditingId(c.id) : undefined}
                 onDelete={props.onDelete ? () => props.onDelete?.(c.id) : undefined}
               />
+            ) : (
+              !mine &&
+              props.currentUser && (
+                <OwnerMenu
+                  tone={tone}
+                  onReport={() =>
+                    openReport({
+                      targetType: 'comment',
+                      targetId: c.id,
+                      targetUrl: `${c.targetType === 'article' ? '/article/' : c.targetType === 'reel' ? '/reel/' : '/post/'}${c.targetId ?? ''}?c=${c.id}`,
+                      label: c.text.slice(0, 80),
+                    })
+                  }
+                />
+              )
             )}
           </div>
         )}

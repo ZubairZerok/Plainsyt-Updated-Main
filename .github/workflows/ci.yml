@@ -48,3 +48,5 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -tA -f supabase/tests/rls_test.sql | tee rls.out; ! grep -q '^FAIL' rls.out
       - name: Notification behaviour tests
         run: psql -v ON_ERROR_STOP=1 -tA -f supabase/tests/notifications_test.sql | tee notif.out; ! grep -q '^FAIL' notif.out
+      - name: Content report tests
+        run: psql -v ON_ERROR_STOP=1 -tA -f supabase/tests/reports_test.sql | tee reports.out; ! grep -q '^FAIL' reports.out

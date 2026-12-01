@@ -89,16 +89,19 @@ const fail = (error: { message?: string } | string | null | undefined): DbResult
 
 type Row = Record<string, unknown>;
 
-const PAGE = 40;
 
 /** Load everything the signed-in (or anonymous) visitor needs. Server data always wins. */
+export const FEED_PAGE = 40;
+export const FEED_MAX = 400;
+
 export async function fetchFromSupabase(
   meId: string,
-): Promise<{ status: SupabaseConnectionStatus; snapshot?: DatabaseSnapshot; errorMessage?: string }> {
+  feedLimit: number = FEED_PAGE,
+): Promise<{ status: SupabaseConnectionStatus; snapshot?: DatabaseSnapshot; errorMessage?: string; feedHasMore?: boolean }> {
   try {
     const [articlesRes, postsRes, reelsRes, storiesRes, eventsRes, profilesRes] = await Promise.all([
-      supabase.from('articles').select('*').order('created_at', { ascending: false }).limit(PAGE),
-      supabase.from('posts').select('*').order('created_at', { ascending: false }).limit(PAGE),
+      supabase.from('articles').select('*').order('created_at', { ascending: false }).limit(feedLimit),
+      supabase.from('posts').select('*').order('created_at', { ascending: false }).limit(feedLimit),
       supabase.from('reels').select('*').order('created_at', { ascending: false }).limit(30),
       supabase.from('stories').select('*').order('created_at', { ascending: false }).limit(30),
       supabase.from('events').select('*').order('created_at', { ascending: false }).limit(30),
@@ -196,7 +199,8 @@ export async function fetchFromSupabase(
       follows,
       notifications: notifRows.map(fromNotificationRow),
     };
-    return { status: 'connected', snapshot };
+    const feedHasMore = feedLimit < FEED_MAX && (articleRows.length >= feedLimit || postRows.length >= feedLimit);
+    return { status: 'connected', snapshot, feedHasMore };
   } catch (err) {
     return { status: 'offline', errorMessage: err instanceof Error ? err.message : 'Network error' };
   }
@@ -494,4 +498,58 @@ export async function fetchReelById(id: string, meId: string): Promise<StoryReel
   }
   const { my } = await commentsAndReactions([id], meId);
   return fromReelRow(data as Row, my);
+}
+
+/* ------------------------------ content reports ------------------------------ */
+export type ReportReason = 'spam' | 'misinformation' | 'harassment' | 'inappropriate' | 'other';
+export type ReportTargetType = 'post' | 'comment' | 'article' | 'reel' | 'profile';
+export interface ContentReport {
+  id: string;
+  targetType: ReportTargetType;
+  targetId: string;
+  targetUrl: string;
+  reason: ReportReason;
+  note: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  createdAt: string;
+}
+
+export async function dbReportContent(input: {
+  targetType: ReportTargetType;
+  targetId: string;
+  targetUrl: string;
+  reason: ReportReason;
+  note?: string;
+}): Promise<DbResult> {
+  const { error } = await supabase.from('reports').insert({
+    target_type: input.targetType,
+    target_id: input.targetId,
+    target_url: input.targetUrl.startsWith('/') ? input.targetUrl.slice(0, 300) : '/',
+    reason: input.reason,
+    note: (input.note ?? '').slice(0, 1000),
+  });
+  if (error && /duplicate key|23505/.test(error.message + (error.code ?? ''))) return ok(undefined); // already reported
+  return error ? fail(error) : ok(undefined);
+}
+
+export async function dbListReports(status: ContentReport['status'] = 'open'): Promise<DbResult<ContentReport[]>> {
+  const { data, error } = await supabase.from('reports').select('*').eq('status', status).order('created_at', { ascending: false }).limit(200);
+  if (error) return fail(error);
+  return ok(
+    ((data ?? []) as Row[]).map((r) => ({
+      id: String(r.id),
+      targetType: r.target_type as ReportTargetType,
+      targetId: String(r.target_id),
+      targetUrl: String(r.target_url ?? '/'),
+      reason: r.reason as ReportReason,
+      note: String(r.note ?? ''),
+      status: r.status as ContentReport['status'],
+      createdAt: String(r.created_at ?? ''),
+    })),
+  );
+}
+
+export async function dbSetReportStatus(id: string, status: ContentReport['status']): Promise<DbResult> {
+  const { error } = await supabase.from('reports').update({ status }).eq('id', id);
+  return error ? fail(error) : ok(undefined);
 }

@@ -913,15 +913,15 @@ html.dark .user-pfp-dropdown span svg {
    ========================================================================== */
 .dark :is(button, a, [role='button'], [role='tab'], label, select):is(.bg-white, .bg-canvas-card, .bg-slate-50, .bg-slate-100):not(header *):not(nav *) {
   background-color: #173628 !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
   color: #f8fafc;
 }
-.dark :is(button, a, [role='button'], [role='tab'], select)[class~='border']:not([class*='bg-']):not(header *):not(nav *):not(.react-btn) {
+.dark :is(button, a, [role='button'], [role='tab'], select)[class~='border']:not([class*=' bg-']):not([class^='bg-']):not(header *):not(nav *):not(.react-btn) {
   background-color: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.22) !important;
 }
 .dark :is(button, a, [role='button'], [role='tab'], label):is(.bg-white, .bg-canvas-card, .bg-slate-50, .bg-slate-100):not(header *):not(nav *):hover,
-.dark :is(button, a, [role='button'], [role='tab'], select)[class~='border']:not([class*='bg-']):not(header *):not(nav *):not(.react-btn):hover {
+.dark :is(button, a, [role='button'], [role='tab'], select)[class~='border']:not([class*=' bg-']):not([class^='bg-']):not(header *):not(nav *):not(.react-btn):hover {
   background-color: #1e4433 !important;
   border-color: rgba(3, 239, 98, 0.45) !important;
 }

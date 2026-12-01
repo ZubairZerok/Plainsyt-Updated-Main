@@ -9,7 +9,7 @@ import {
   fetchReactionsFor, dbUpdateProfile, dbInsertArticle, dbInsertPost, dbInsertComment, dbUpdateComment,
   dbDeleteComment, dbSetReaction, dbInsertReel, dbInsertStory, dbDeletePost, dbDeleteArticle, dbDeleteStory,
   dbUpdateNotificationRead, dbDeleteNotification, dbMarkAllNotificationsRead, dbToggleFollow, dbToggleBookmark,
-  dbIncrementArticleView, dbRegisterForEvent, dbFetchNotifications, NOTIF_PAGE,
+  dbIncrementArticleView, dbRegisterForEvent, dbFetchNotifications, NOTIF_PAGE, FEED_PAGE,
   type DatabaseSnapshot, type DbResult, type EventRegistrationInput, type SupabaseConnectionStatus,
 } from '../lib/db';
 import { applyReactionToSnapshot } from '../lib/reactions';
@@ -31,6 +31,7 @@ import { CommunityPostCard } from './CommunityPostCard';
 import { ExploreView, EventsView, NotificationsView, ProfileView } from './Views';
 import { PhotoLightboxModal } from './PhotoLightboxModal';
 import { DeleteCommentAlertModal } from './DeleteCommentAlertModal';
+import { ReportHost } from './ReportDialog';
 import { ReactionBreakdownModal } from './LinkedInReactionBar';
 import { EventRegistrationModal } from './EventRegistrationModal';
 import { EventDetailPage } from './EventDetailPage';
@@ -122,6 +123,10 @@ export function RootShell() {
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshSeq = useRef(0);
 
+  // Feed depth survives background re-syncs: "load more" raises the limit instead of appending.
+  const feedLimitRef = useRef(FEED_PAGE);
+  const [feedHasMore, setFeedHasMore] = useState(false);
+  const [feedLoadingMore, setFeedLoadingMore] = useState(false);
   const refreshRef = useRef<() => Promise<void>>(async () => undefined);
   const scheduleRefresh = useCallback((delay = REFRESH_DEBOUNCE_MS) => {
     if (refreshTimer.current) clearTimeout(refreshTimer.current);
@@ -130,7 +135,7 @@ export function RootShell() {
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
-    const res = await fetchFromSupabase(meRef.current);
+    const res = await fetchFromSupabase(meRef.current, feedLimitRef.current);
     if (seq !== refreshSeq.current) return; // a newer refresh is in flight
     setSupaStatus(res.status);
     if (!res.snapshot) return;
@@ -141,8 +146,17 @@ export function RootShell() {
     }
     snapRef.current = res.snapshot;
     setSnap(res.snapshot);
+    setFeedHasMore(Boolean(res.feedHasMore));
   }, [scheduleRefresh]);
   refreshRef.current = refresh;
+
+  const loadMoreFeed = useCallback(async () => {
+    if (feedLoadingMore || !feedHasMore) return;
+    setFeedLoadingMore(true);
+    feedLimitRef.current += FEED_PAGE;
+    await refresh();
+    setFeedLoadingMore(false);
+  }, [feedHasMore, feedLoadingMore, refresh]);
 
   /** Optimistic write: apply locally, persist, and on failure tell the user and re-sync from the server. */
   const mutate = useCallback(
@@ -326,6 +340,10 @@ export function RootShell() {
     pendingActionRef.current = onAuthed ?? null;
     setAuthModalOpen(true);
   }, []);
+  const requireAuthForReport = useCallback(
+    (retry: () => void) => requestAuth('রিপোর্ট করতে অনুগ্রহ করে লগইন করুন।', retry),
+    [requestAuth],
+  );
 
   const handleAuthSuccess = useCallback(() => {
     setAuthModalOpen(false);
@@ -1136,6 +1154,10 @@ export function RootShell() {
             key={foundPost.id}
             post={foundPost}
             currentUser={currentUser}
+            onDelete={() => {
+              handleDeletePost(foundPost.id);
+              goNavigate('/');
+            }}
             onReact={(type) => handleReact('post', foundPost.id, type)}
             onOpenReactionsBreakdown={() => setRxBreakdown({ targetType: 'post', targetId: foundPost.id })}
             onSave={() => handleSavePost(foundPost.id)}
@@ -1276,6 +1298,10 @@ export function RootShell() {
             followingIds={snap.followingIds}
             bookmarkIds={snap.bookmarkedArticleIds}
             isLoading={loading}
+            hasMore={feedHasMore}
+            onDeletePost={handleDeletePost}
+            loadingMore={feedLoadingMore}
+            onLoadMore={loadMoreFeed}
             onWriteArticle={writeArticleAction}
             onUploadVideo={uploadAction}
             onOpenProfileSettings={() =>
@@ -1494,6 +1520,10 @@ export function RootShell() {
         isReply={isPendingCommentReply}
         onClose={() => setPendingDeleteCommentId(null)}
         onConfirm={handleConfirmDeleteComment}
+      />
+      <ReportHost
+        signedIn={Boolean(currentUser)}
+        onRequireAuth={requireAuthForReport}
       />
       <Toaster
         position="bottom-center"

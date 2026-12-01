@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BarChart3, Download, Eye, FileText, Mail, ShieldAlert, ArrowUpRight } from 'lucide-react';
+import { BarChart3, Check, Download, Eye, FileText, Flag, Mail, ShieldAlert, ArrowUpRight, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Article, UserProfile } from '../types';
 import { isEditorialAuthorized } from '../lib/auth';
-import { dbGetNewsletterSubscribers } from '../lib/db';
+import { dbGetNewsletterSubscribers, dbListReports, dbSetReportStatus, type ContentReport } from '../lib/db';
+import { formatRelativeBn } from '../lib/mappers';
 import { csvCell } from '../lib/csv';
 import { Num } from './Primitives';
 import { toBengaliNumerals } from '../utils/pureLogic';
@@ -105,6 +106,8 @@ export function EditorialDashboard({ currentUser, articles, onNavigate }: Props)
         </div>
       </div>
 
+      <ModerationQueue card={card} onNavigate={onNavigate} />
+
       <section className={card}>
         <h2 className="mb-3 text-sm font-bold text-slate-900 dark:text-white">সর্বাধিক পঠিত প্রতিবেদন</h2>
         {topArticles.length === 0 ? (
@@ -130,5 +133,84 @@ export function EditorialDashboard({ currentUser, articles, onNavigate }: Props)
         )}
       </section>
     </div>
+  );
+}
+
+const REASON_BN: Record<ContentReport['reason'], string> = {
+  spam: 'স্প্যাম',
+  misinformation: 'ভুল তথ্য',
+  harassment: 'হয়রানি',
+  inappropriate: 'অনুপযুক্ত',
+  other: 'অন্যান্য',
+};
+const TYPE_BN: Record<ContentReport['targetType'], string> = {
+  post: 'পোস্ট',
+  comment: 'মন্তব্য',
+  article: 'প্রতিবেদন',
+  reel: 'রিল',
+  profile: 'প্রোফাইল',
+};
+
+/** Open member reports, newest first. Editors/admins only (enforced by RLS). */
+function ModerationQueue({ card, onNavigate }: { card: string; onNavigate: (path: string) => void }) {
+  const [reports, setReports] = useState<ContentReport[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void dbListReports('open').then((r) => live && setReports(r.ok ? r.data : []));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const decide = async (id: string, status: 'resolved' | 'dismissed') => {
+    const before = reports;
+    setReports((rs) => (rs ?? []).filter((r) => r.id !== id));
+    const res = await dbSetReportStatus(id, status);
+    if (!res.ok) {
+      setReports(before);
+      toast.error(res.error);
+    } else toast.success(status === 'resolved' ? 'সমাধান হিসেবে চিহ্নিত' : 'রিপোর্টটি বাতিল করা হয়েছে', { duration: 1600 });
+  };
+  return (
+    <section className={card} aria-labelledby="mod-queue-title">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 id="mod-queue-title" className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+          <Flag className="size-4 text-rose-600 dark:text-rose-300" /> রিপোর্ট করা কনটেন্ট
+        </h2>
+        {reports && reports.length > 0 && (
+          <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[11.5px] font-bold text-white">{toBengaliNumerals(reports.length)}টি খোলা</span>
+        )}
+      </div>
+      {reports === null ? (
+        <p className="text-[13px] text-slate-500 dark:text-slate-400">লোড হচ্ছে…</p>
+      ) : reports.length === 0 ? (
+        <p className="text-[13px] text-slate-500 dark:text-slate-400">কোনো খোলা রিপোর্ট নেই। 🎉</p>
+      ) : (
+        <ul className="divide-y divide-slate-100 dark:divide-white/10">
+          {reports.map((r) => (
+            <li key={r.id} className="flex flex-wrap items-start gap-3 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-[13.5px] font-bold text-slate-900 dark:text-white">
+                  <span className="mr-2 rounded-md bg-rose-50 px-1.5 py-0.5 text-[11.5px] text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{REASON_BN[r.reason]}</span>
+                  {TYPE_BN[r.targetType]}
+                  <span className="ml-2 text-[12px] font-medium text-slate-500 dark:text-slate-400">{formatRelativeBn(r.createdAt)}</span>
+                </p>
+                {r.note && <p className="mt-1 break-words text-[13px] text-slate-600 dark:text-slate-300">“{r.note}”</p>}
+                <button type="button" onClick={() => onNavigate(r.targetUrl)} className="mt-1 inline-flex items-center gap-1 text-[12.5px] font-bold text-accent-fg hover:underline">
+                  কনটেন্ট দেখুন <ArrowUpRight className="size-3.5" />
+                </button>
+              </div>
+              <div className="flex shrink-0 gap-2">
+                <button type="button" onClick={() => void decide(r.id, 'resolved')} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 text-[12.5px] font-bold text-white hover:bg-emerald-800">
+                  <Check className="size-4" /> সমাধান
+                </button>
+                <button type="button" onClick={() => void decide(r.id, 'dismissed')} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-[12.5px] font-semibold text-slate-700 hover:bg-slate-50">
+                  <X className="size-4" /> বাতিল
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

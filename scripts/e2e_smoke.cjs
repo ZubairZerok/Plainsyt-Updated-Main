@@ -121,7 +121,7 @@ const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok, detail
   const box2 = s.page.getByPlaceholder('মন্তব্য লিখুন…').first();
   if (await box2.count()) {
     await box2.fill('Will be rejected'); await box2.press('Enter'); await s.page.waitForTimeout(500);
-    check('rejected write shows an error toast', /row-level security/i.test(await s.page.locator('body').innerText()));
+    check('rejected write shows an error toast', /অনুমতি আপনার নেই|row-level security/i.test(await s.page.locator('body').innerText()));
     await s.page.waitForTimeout(2500);
     const after = await s.page.locator('body').innerText();
     check('rejected comment is rolled back (not left on screen)', !/Will be rejected/.test(after));

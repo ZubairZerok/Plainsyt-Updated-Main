@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { safeUrl } from '../lib/mappers';
-import { Globe2, MoreHorizontal, MessageCircle, Share2, Send, Bookmark, Bot, ExternalLink } from 'lucide-react';
+import { Flag, Link as LinkIcon, Trash2, Globe2, MoreHorizontal, MessageCircle, Share2, Send, Bookmark, Bot, ExternalLink } from 'lucide-react';
 import type { CommunityPost, LinkedInReactionType, UserProfile } from '../types';
 import { Avatar, FEED_CARD, VerifiedBadge, Num, cn } from './Primitives';
 import { LinkedInReactionPickerButton, LinkedInReactionSummary } from './LinkedInReactionBar';
 import { SharePopoverButton } from './ShareModal';
 import { CommentThread } from './CommentThread';
+import { openReport } from './ReportDialog';
 import { deepLinkCommentId } from '../lib/notifications';
 import { formatBengaliNumberCompact, toBengaliNumerals, totalReactions } from '../utils/pureLogic';
 
@@ -33,6 +35,8 @@ interface Props {
   onOpenPhoto: (images: string[], index: number, title?: string, authorName?: string, authorId?: string) => void;
   hasStory?: boolean;
   onOpenStory?: () => void;
+  /** Owner only: delete this post. */
+  onDelete?: () => void;
 }
 
 export function CommunityPostCard({
@@ -49,6 +53,7 @@ export function CommunityPostCard({
   onOpenPhoto,
   hasStory,
   onOpenStory,
+  onDelete,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
   // Open the thread straight away when a notification deep-links to one of its comments.
@@ -115,13 +120,12 @@ export function CommunityPostCard({
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          aria-label="More"
-          className="flex size-8 items-center justify-center rounded-full text-pine-900/60 hover:bg-canvas-subtle"
-        >
-          <MoreHorizontal className="size-5" />
-        </button>
+        <PostMenu
+          isOwner={Boolean(currentUser?.id && currentUser.id === post.authorId)}
+          postId={post.id}
+          label={post.content.slice(0, 80)}
+          onDelete={onDelete}
+        />
       </header>
 
       {themed ? (
@@ -364,5 +368,99 @@ export function CommunityPostCard({
         </div>
       </form>
     </article>
+  );
+}
+
+/** "⋯" on a post: copy link, owner delete (with confirm), report for everyone else. */
+function PostMenu({ isOwner, postId, label, onDelete }: { isOwner: boolean; postId: string; label: string; onDelete?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) {
+      setConfirming(false);
+      return;
+    }
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent) {
+        if (e.key === 'Escape') setOpen(false);
+      } else if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('touchstart', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('touchstart', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+  const item = 'flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left font-bangla text-[13.5px] font-semibold hover:bg-canvas-subtle';
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-label="পোস্টের অপশন"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex size-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-canvas-subtle dark:text-slate-300"
+      >
+        <MoreHorizontal className="size-5" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-40 mt-1 min-w-[13rem] overflow-hidden rounded-xl bg-canvas-card py-1 shadow-xl ring-1 ring-canvas-border animate-in fade-in zoom-in-95 duration-100"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className={cn(item, 'text-slate-800 dark:text-slate-100')}
+            onClick={() => {
+              setOpen(false);
+              const url = `${window.location.origin}/post/${encodeURIComponent(postId)}`;
+              void navigator.clipboard?.writeText(url).then(
+                () => toast.success('লিংক কপি হয়েছে', { duration: 1600 }),
+                () => toast.error('লিংক কপি করা যায়নি'),
+              );
+            }}
+          >
+            <LinkIcon className="size-4" /> লিংক কপি করুন
+          </button>
+          {isOwner && onDelete ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={cn(item, 'text-rose-600 dark:text-rose-300', confirming && 'bg-rose-50 dark:bg-rose-500/15')}
+              onClick={() => {
+                if (!confirming) {
+                  setConfirming(true);
+                  return;
+                }
+                setOpen(false);
+                onDelete();
+              }}
+            >
+              <Trash2 className="size-4" /> {confirming ? 'নিশ্চিত? আবার চাপুন — মুছে যাবে' : 'পোস্টটি মুছুন'}
+            </button>
+          ) : (
+            !isOwner && (
+              <button
+                type="button"
+                role="menuitem"
+                className={cn(item, 'text-rose-600 dark:text-rose-300')}
+                onClick={() => {
+                  setOpen(false);
+                  openReport({ targetType: 'post', targetId: postId, targetUrl: `/post/${postId}`, label });
+                }}
+              >
+                <Flag className="size-4" /> রিপোর্ট করুন
+              </button>
+            )
+          )}
+        </div>
+      )}
+    </div>
   );
 }

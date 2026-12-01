@@ -1,4 +1,24 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+interface ArticleDraft {
+  title: string;
+  subtitle: string;
+  body: string;
+  cat: number;
+  coverImageUrl: string;
+  externalLink: string;
+  journal: string;
+  doi: string;
+  takeaways: string[];
+}
+function readDraft(key: string): Partial<ArticleDraft> {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Partial<ArticleDraft>) : {};
+  } catch {
+    return {};
+  }
+}
 import {
   PenLine, Plus, Upload, X, Bold, Italic, Underline as UnderlineIcon,
   Highlighter, Heading2, List, Quote, Eye
@@ -30,15 +50,39 @@ export function CreatePostModal({
   currentUser: UserProfile | null;
   onPublish: (a: Article) => void;
 }) {
-  const [title, setTitle] = useState('');
-  const [subtitle, setSubtitle] = useState('');
-  const [body, setBody] = useState('');
-  const [cat, setCat] = useState(0);
-  const [coverImageUrl, setCoverImageUrl] = useState('');
-  const [externalLink, setExternalLink] = useState('');
-  const [journal, setJournal] = useState('');
-  const [doi, setDoi] = useState('');
-  const [takeaways, setTakeaways] = useState<string[]>(['']);
+  // Drafts autosave locally (per user) so an accidental close / Escape / reload never loses an article.
+  const draftKey = `plainsyt_article_draft_${currentUser?.id || 'guest'}`;
+  const [draft0] = useState<Partial<ArticleDraft>>(() => readDraft(draftKey));
+  const [title, setTitle] = useState(draft0.title ?? '');
+  const [subtitle, setSubtitle] = useState(draft0.subtitle ?? '');
+  const [body, setBody] = useState(draft0.body ?? '');
+  const [cat, setCat] = useState(draft0.cat ?? 0);
+  const [coverImageUrl, setCoverImageUrl] = useState(draft0.coverImageUrl ?? '');
+  const [externalLink, setExternalLink] = useState(draft0.externalLink ?? '');
+  const [journal, setJournal] = useState(draft0.journal ?? '');
+  const [doi, setDoi] = useState(draft0.doi ?? '');
+  const [takeaways, setTakeaways] = useState<string[]>(draft0.takeaways?.length ? draft0.takeaways : ['']);
+  const hasContent = Boolean(title.trim() || subtitle.trim() || body.trim() || takeaways.some((x) => x.trim()));
+  useEffect(() => {
+    if (draft0.title || draft0.body) toast('আগের খসড়াটি ফিরিয়ে আনা হয়েছে', { duration: 2500 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- announce once on open
+  }, []);
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        if (hasContent) {
+          localStorage.setItem(draftKey, JSON.stringify({ title, subtitle, body, cat, coverImageUrl, externalLink, journal, doi, takeaways }));
+        } else localStorage.removeItem(draftKey);
+      } catch {
+        /* storage unavailable: nothing to do */
+      }
+    }, 400);
+    return () => window.clearTimeout(t);
+  }, [draftKey, hasContent, title, subtitle, body, cat, coverImageUrl, externalLink, journal, doi, takeaways]);
+  const closeKeepingDraft = () => {
+    if (hasContent) toast('খসড়া সংরক্ষিত — পরে আবার খুললে এখান থেকেই লিখতে পারবেন', { duration: 2500 });
+    onClose();
+  };
   const [showPreview, setShowPreview] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -146,6 +190,11 @@ export function CreatePostModal({
     setJournal('');
     setDoi('');
     setTakeaways(['']);
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {
+      /* ignore */
+    }
     onClose();
   };
 
@@ -153,7 +202,7 @@ export function CreatePostModal({
     'w-full rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/50 dark:bg-white/5 px-3.5 py-2.5 font-bangla text-slate-900 dark:text-white outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white dark:focus:bg-canvas-card transition';
 
   return (
-    <Modal open={open} onClose={onClose} className="max-w-[760px]" labelledBy="write-title">
+    <Modal open={open} onClose={closeKeepingDraft} className="max-w-[760px]" labelledBy="write-title">
       <div className="rounded-t-3xl border border-slate-200/80 dark:border-white/10 bg-canvas-card shadow-2xl sm:rounded-3xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/10 px-6 py-4">
           <div>
@@ -165,7 +214,7 @@ export function CreatePostModal({
               কৃষি ও প্রযুক্তি গবেষণা নিয়ে বিস্তারিত প্রতিবেদন প্রকাশ করুন
             </p>
           </div>
-          <CloseButton onClick={onClose} />
+          <CloseButton onClick={closeKeepingDraft} />
         </div>
 
         <div className="max-h-[75vh] space-y-4 overflow-y-auto p-6">
@@ -425,7 +474,7 @@ export function CreatePostModal({
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeKeepingDraft}
               className="rounded-xl px-4 py-2 font-bangla text-[13px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5"
             >
               বাতিল

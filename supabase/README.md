@@ -7,7 +7,9 @@ row-level-security policies; it is idempotent.
 ## Before deploying the matching web client
 1. Back up the database (Dashboard → Database → Backups).
 2. Apply `20261108000000_security_lockdown.sql`, then `20261109000000_notifications_v2.sql`
-   (grouped/retractable notifications, reply + @mention + new-article alerts, realtime; idempotent).
+   (grouped/retractable notifications, reply + @mention + new-article alerts, realtime; idempotent),
+   then `20261201000000_content_reports.sql` (members report posts/comments; editors review them in the
+   editorial dashboard; one report per item per member, 20 per hour).
 3. Make sure your own account has a role (the migration carries over the previous e-mail based access once):
    ```sql
    insert into public.app_admins (user_id, role)
@@ -23,7 +25,7 @@ row-level-security policies; it is idempotent.
 `tests/rls_test.sql` runs ~40 security checks (anonymous attacks, impersonation, forged counters, privilege
 escalation, notification forging, cascades). **Run it only on a local/scratch database, never production.**
 `tests/notifications_test.sql` runs 22 notification behaviour checks (grouping, retraction, replies, mentions,
-deep links, follower fan-out, tamper-proofing). CI does both automatically (see `.github/workflows/ci.yml`).
+deep links, follower fan-out, tamper-proofing) and `tests/reports_test.sql` 9 report checks. CI runs all three automatically (see `.github/workflows/ci.yml`).
 
 ## Notes
 * Counters (reactions, comments, followers, publications) and notifications are maintained by triggers; the
